@@ -1,6 +1,6 @@
 # VoxScribe · Windows 离线语音转文字
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
 ![Platform](https://img.shields.io/badge/Windows-10%2F11%20x64-0078D6)
 ![Offline](https://img.shields.io/badge/100%25-离线-brightgreen)
 
@@ -147,7 +147,7 @@ python -m venv .venv
 
 ## 许可与致谢
 
-本项目代码 MIT 许可，第三方组件与模型许可见 [`NOTICE.md`](NOTICE.md)。
+本项目代码 AGPL-3.0 许可证，第三方组件与模型许可见 [`NOTICE.md`](NOTICE.md)。
 感谢 k2-fsa/sherpa-onnx、FunAudioLLM/SenseVoice、modelscope/FunASR、
 QwenLM/Qwen3-ASR、Silero VAD、Qt、FFmpeg 等开源社区。
 
