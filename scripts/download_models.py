@@ -106,8 +106,22 @@ def resume_is_aligned(response, part_size: int) -> bool:
 def download(url: str, dest: Path, *, retries: int = 3) -> Path:
     import requests
     if dest.is_file() and dest.stat().st_size > 1024:
-        print(f"  cached: {dest.name} ({dest.stat().st_size / 1048576:.0f} MB)")
-        return dest
+        # A truncated archive left by an interrupted run is not a valid cache
+        # hit; verify it can actually be opened before trusting it.
+        if dest.name.endswith(".bz2"):
+            try:
+                import tarfile
+                with tarfile.open(dest, "r:bz2") as tf:
+                    tf.getmembers()
+            except Exception as exc:
+                print(f"  cached archive unusable ({exc}); re-downloading")
+                dest.unlink(missing_ok=True)
+            else:
+                print(f"  cached: {dest.name} ({dest.stat().st_size / 1048576:.0f} MB)")
+                return dest
+        else:
+            print(f"  cached: {dest.name} ({dest.stat().st_size / 1048576:.0f} MB)")
+            return dest
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(dest.suffix + ".part")
     last = None
@@ -125,7 +139,10 @@ def download(url: str, dest: Path, *, retries: int = 3) -> Path:
                     mode = "wb"
                     part_size = 0
                 done = part_size
-                total = int(r.headers.get("Content-Length", 0)) + done
+                try:
+                    total = int(r.headers.get("Content-Length", 0)) + done
+                except (TypeError, ValueError):
+                    total = 0
                 with open(tmp, mode) as f:
                     for chunk in r.iter_content(1024 * 1024):
                         if chunk:
@@ -135,6 +152,8 @@ def download(url: str, dest: Path, *, retries: int = 3) -> Path:
                                 print(f"\r  {dest.name}: {done / 1048576:.0f}/{total / 1048576:.0f} MB",
                                       end="", flush=True)
                 print()
+            if total and done < total:
+                raise IOError(f"incomplete download: {done} < {total} bytes")
             tmp.replace(dest)
             return dest
         except Exception as exc:
@@ -165,6 +184,8 @@ def extract(archive: Path, mapping: dict[str, str]) -> None:
             if MODELS.resolve() not in dst.parents:
                 raise RuntimeError(f"unsafe extraction target: {dst}")
             dst.parent.mkdir(parents=True, exist_ok=True)
+            if member.size > 2 * 1024 ** 3:
+                raise RuntimeError(f"archive member too large: {member.name}")
             src = tf.extractfile(member)
             if src is None:
                 continue
@@ -205,6 +226,9 @@ def main() -> int:
         print("All model files verified (SHA-256 OK)")
         return 0
 
+    if args.only is not None and not args.only:
+        print("ERROR: --only requires at least one engine name")
+        return 2
     keys = list(args.only) if args.only else (list(SOURCES) if args.all else list(SOURCES)[:2])
     if not keys:
         keys = list(SOURCES)[:2]

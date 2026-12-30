@@ -1,12 +1,13 @@
 **简体中文** | [English](README.en.md) | [日本語](README.ja.md)
 
-# VoxScribe · Windows 离线语音转文字
+# VoxScribe · Windows 离线语音转写与合成
 
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
 ![Platform](https://img.shields.io/badge/Windows-10%2F11%20x64-0078D6)
 ![Offline](https://img.shields.io/badge/100%25-离线-brightgreen)
 
-**录音 / 导入音频 → 本地识别 → 显示、复制、导出 TXT / SRT / JSON / Markdown。**
+**录音 / 导入音频 → 本地识别 → 显示、复制、导出 TXT / SRT / JSON / Markdown；
+另有「语音合成」标签页 → 本地 Qwen3-TTS 1.7B 生成真人级中文配音。**
 无需安装 Python、无需联网、无需账号；音频与文本永远不会离开你的电脑。
 
 ---
@@ -23,6 +24,10 @@
 > 两个版本都是**免安装绿色软件**：不需要 Python、不需要 VC++ 运行库安装、不需要管理员权限。
 > 单文件版双击后首次启动需解压内置模型（约 10–30 秒），之后正常启动。
 > 便携版启动更快，模型放在同目录 `models/` 下，请勿删除。
+>
+> **关于「单文件版缺少几个文件」**：单文件版为保证体积，只内置 SenseVoice + Paraformer + VAD + ffmpeg，
+> 刻意不包含 Qwen3-ASR 0.6B 的 6 个权重/分词文件（约 1 GB）；选择 `qwen3` 引擎或做完整性校验时会提示缺失。
+> 这不是文件损坏，需要 Qwen3 极致精度请下载**完整便携版**，或运行 `scripts/download_models.py --all` 补齐。
 
 ---
 
@@ -42,6 +47,22 @@
 5. 结果区可编辑、勾选「显示时间戳」、「复制全文」；
    点「导出 ▾」选择 TXT / SRT / JSON / Markdown，导出成功后还能一键打开所在文件夹。
 6. 「历史」可查看/删除以往转写；「设置」可切换引擎、语言、主题、编码、VAD、自动复制等。
+
+## 语音合成（「语音合成」标签页）
+
+主窗口第二个标签页提供本地 Neural TTS，与转写功能共用同一个 EXE 和图标：
+
+- **引擎**：Qwen3-TTS 1.7B（Apache-2.0），三种出声方式，每种都带 **「▶ 试听」一键试听**：
+  - **预设真人音色**：9 位内置音色 + 语气指令；
+  - **风格预设（描述造声）**：12 种预置风格（温柔女讲师、沉稳男讲师、亲和女主播、磁性低音旁白、新闻播报、轻声细语、活泼少女、激昂演讲、资深老匠人、儿童故事、东北口语、粤语口音普通话），选中即填入声音描述，可继续微调；
+  - **自定义音色库（克隆）**：导入本人有权使用的 3–10 秒干声与逐字稿，命名保存后可反复试听和用于批量配音。
+- **想扩展更多音色**：可接入其他开源可商用声库，例如 Kokoro-82M v1.1-zh（Apache-2.0，50+ 音色，CPU 可跑）、CosyVoice3（Apache-2.0，18+ 中文方言）、GPT-SoVITS v5（MIT）；导入第三方参考音频前请确认其音色/声音授权。
+- **批量配音**：可选分镜 JSON（`narration` 字段）逐镜合成，并勾选按原视频每镜时长
+  `atempo` 对齐，同时输出 `timeline.json`，便于替换已有视频音轨。
+- **本地依赖**：语音合成使用独立的 CUDA 运行时与权重（默认 `F:\AITTS\runtime` 与
+  `F:\AITTS\models`，建议 RTX 4090 24GB），不打包进 VoxScribe 本体；
+  点标签页右上角「环境自检」可查看 CUDA、显卡与三套模型状态。
+  偏好保存在 `%LOCALAPPDATA%\VoxScribe\synthesis.json`，成品默认写入 EXE 同目录 `output\`。
 
 ### 命令行（高级 / 批处理）
 
@@ -95,16 +116,21 @@ VoxScribe/
 │   │   ├── config.py            # 崩溃安全的配置
 │   │   ├── history.py           # SQLite 本地历史
 │   │   ├── shortcut.py          # 桌面 .lnk 创建 + 回读校验
-│   │   └── integrity.py         # 模型大小 / SHA-256 校验
+│   │   ├── integrity.py         # 模型大小 / SHA-256 校验
+│   │   ├── synthesis.py         # 本地 Qwen3-TTS 配置与子进程调度
+│   │   └── tts_worker.py        # 语音合成 GPU 推理工作进程
 │   ├── engines/{base,sherpa_engines,manager}.py
-│   └── ui/{app,styles}.py       # PySide6 界面
+│   └── ui/{app,styles,tts_tab}.py  # PySide6 界面（转写 + 合成双标签）
 ├── scripts/
 │   ├── download_models.py       # 从官方 release 重建模型包（断点续传）
-│   └── build.py                 # PyInstaller 单文件 / 便携版构建
-├── tests/                       # 自动化测试（详见 docs/TEST_REPORT.md）
-├── docs/{RESEARCH,ARCHITECTURE,ITERATIONS,ITERATION_REPORT_23_42,ITERATION_REPORT_43_62,ITERATION_REPORT_63_82,TEST_REPORT}.md
+│   ├── build.py                 # PyInstaller 单文件 / 便携版构建
+│   ├── check_project_meta.py    # 交付物一致性门禁（CI 调用）
+│   ├── evaluate.py              # CER / RTF 评测
+│   └── verify_deliverables.py   # 单命令独立复现全部门禁
+├── tests/                       # 自动化测试（含自动生成的 test_quality_rounds.py 与门禁自证 test_meta_gate.py）
+├── docs/{RESEARCH,ARCHITECTURE,ITERATIONS,ASSESSMENT,DELIVERABLE_REFINEMENT,ITERATION_REPORT_23_42,ITERATION_REPORT_43_62,ITERATION_REPORT_63_82,ITERATION_REPORT_83_205,TEST_REPORT}.md
 ├── models/                      # manifest.json + 说明入库；权重由脚本下载
-├── README.md / LICENSE / NOTICE.md / requirements.txt
+├── README.md / LICENSE / NOTICE.md / requirements.txt / requirements-dev.txt / requirements-gate.txt
 ```
 
 ---
@@ -114,7 +140,7 @@ VoxScribe/
 ```bat
 python -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements.txt
-.venv\Scripts\python.exe -m pip install pyinstaller pillow pytest imageio-ffmpeg
+.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
 
 :: 下载模型（--all 含 Qwen3 约 1.2 GB；--light 仅约 310 MB）
 .venv\Scripts\python.exe scripts\download_models.py --all
@@ -128,6 +154,51 @@ python -m venv .venv
 ```
 
 产物位于 `dist/standalone/`、`dist/portable/` 与 `dist/VoxScribe-Portable-win64.zip`。
+
+---
+
+## 验证环境与解释器
+
+独立验证对解释器敏感：必须用装齐 `requirements-dev.txt` 的解释器运行，
+否则“缺依赖”会被误报为“交付物失败”。先做一次环境自检：
+
+```bat
+REM 只诊断解释器环境，不运行任何门禁（缺依赖时退出码非 0）
+.venv\Scripts\python.exe scripts\verify_deliverables.py --doctor --json
+```
+
+`--doctor --json` 报告解释器指纹、缺失（`missing`）与损坏（`broken`）依赖及版本；
+探测采用真实导入而非仅定位文件，二者不可混同。`--scope fast` 只查门禁依赖
+（ruff / PyYAML，CI 最小作业用），`--scope full`（默认）查全部门禁工具链——
+范围错配会让最小依赖作业被误报为缺依赖。每条门禁结果也带解释器标记，
+便于区分环境问题与真实回归——这是可复现性的前提。
+
+## 独立验证交付物
+
+审计证据链（交付物自检是否真跑过，可独立复核）：
+
+```bat
+REM 查看证据覆盖率：evidence_rounds / unverified_rounds
+.venv\Scripts\python.exe scripts\check_project_meta.py --summary
+REM 对当前树重新取证（三条前置门禁，秒级）
+.venv\Scripts\python.exe scripts\verify_deliverables.py --fast
+```
+
+自检行带执行指纹（SHA-256 / 耗时 / 解释器版本）；历史轮次诚实标注为无证据，
+区分有据与无据的边界。`tests/test_meta_gate.py` 反证门禁会拒绝伪造指纹。
+
+一键复现全部门禁（一致性 / 编译 / 静态 / 回归）：
+```bat
+.venv\Scripts\python.exe scripts\verify_deliverables.py
+
+REM 只跑前置门禁，不跑 pytest
+.venv\Scripts\python.exe scripts\verify_deliverables.py --fast
+
+REM 打印当前派生事实（轮次数 / 契约数 / CI 矩阵 / 交付物行数）
+.venv\Scripts\python.exe scripts\check_project_meta.py --summary
+```
+
+`tests/test_meta_gate.py` 会在隔离的临时目录里复制并篡改交付物，验证门禁确实会拒绝断链、缺依赖、损坏文件与冻结数字；它不改动真实仓库。
 
 ---
 
@@ -157,5 +228,8 @@ QwenLM/Qwen3-ASR、Silero VAD、Qt、FFmpeg 等开源社区。
 **质量迭代报告（第 23–42 轮）**：[`docs/ITERATION_REPORT_23_42.md`](docs/ITERATION_REPORT_23_42.md) ·
 **深度迭代报告（第 43–62 轮）**：[`docs/ITERATION_REPORT_43_62.md`](docs/ITERATION_REPORT_43_62.md) ·
 **第三批迭代报告（第 63–82 轮）**：[`docs/ITERATION_REPORT_63_82.md`](docs/ITERATION_REPORT_63_82.md) ·
+**严苛评估（六维度 · 问题/证据/严重度/修复轮次）**：[`docs/ASSESSMENT.md`](docs/ASSESSMENT.md) ·
+**终审迭代报告（第 83–205 轮，123 轮逐轮记录）**：[`docs/ITERATION_REPORT_83_205.md`](docs/ITERATION_REPORT_83_205.md) ·
+**交付物打磨记录（逐轮目标 / 改动 / 理由 / 自检 / 终审）**：[`docs/DELIVERABLE_REFINEMENT.md`](docs/DELIVERABLE_REFINEMENT.md) ·
 **测试报告**：[`docs/TEST_REPORT.md`](docs/TEST_REPORT.md) ·
 **技术调研**：[`docs/RESEARCH.md`](docs/RESEARCH.md)

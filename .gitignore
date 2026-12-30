@@ -28,6 +28,16 @@ history.sqlite3*
 recordings/
 exports/
 
+# Crash-safe quarantines, build archives and tool caches.
+# These files are generated locally and must never be committed.
+*.bad
+_previous_*
+.coverage
+htmlcov/
+.ruff_cache/
+.mypy_cache/
+_iteration_ledger.json
+
 # OS
 Thumbs.db
 desktop.ini

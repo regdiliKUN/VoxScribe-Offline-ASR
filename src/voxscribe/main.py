@@ -77,6 +77,7 @@ def selftest(full_hash: bool = False) -> int:
     issues = verify_full() if full_hash else verify_quick()
     info = {
         "model_integrity": "ok" if not issues else [f"{i.path}: {i.problem}" for i in issues],
+        "integrity_issue_count": len(issues),
         "version": __version__,
         "frozen": is_frozen(),
         "executable": str(exe_path()),
@@ -87,13 +88,15 @@ def selftest(full_hash: bool = False) -> int:
         "log_file": str(log_file()),
         "engines": {
             s.key: {
-                # Keep this consistent with available_engines(): a truncated
-                # model is not "available" even when every file exists.
-                "available": not s.missing_files() and not s.integrity_issues(),
-                "missing": s.missing_files(),
-                "integrity_issues": s.integrity_issues(),
+                # Probe each spec exactly once: the old comprehension called
+                # missing_files() twice and integrity_issues() twice, i.e.
+                # four manifest/stat sweeps per engine on every self-test.
+                "available": not missing and not broken,
+                "missing": missing,
+                "integrity_issues": broken,
             }
-            for s in SPECS
+            for s, missing, broken in (
+                (s, s.missing_files(), s.integrity_issues()) for s in SPECS)
         },
         "available_engines": mgr.available_keys(),
     }
@@ -114,6 +117,11 @@ def do_shortcut(force: bool, desktop: str | None = None,
     except ShortcutError as exc:
         print(_json({"ok": False, "code": exc.code, "message": str(exc),
                      "detail": exc.detail}))
+        return 2
+    except Exception as exc:
+        print(_json({"ok": False, "code": "VOX_SHORTCUT",
+                     "message": "创建快捷方式时出现未预期错误",
+                     "detail": f"{type(exc).__name__}: {exc}"}))
         return 2
 
 
@@ -160,10 +168,12 @@ def do_transcribe(args) -> int:
             export_error = f"{type(exc).__name__}: {exc}"
             log.error("Export failed after successful transcription: %s", export_error)
     response = {
-        "ok": True, "text": result.text, "engine": result.engine,
+        "ok": True, "source": result.source, "text": result.text,
+        "engine": result.engine,
         "duration": result.duration, "segments": len(result.segments),
         "elapsed": result.elapsed, "rtf": result.rtf,
         "warnings": list(result.warnings),
+        "failed_segments": result.failed_segments,
         "output": str(out_path) if out_path else None,
     }
     # A run where every segment died is not a successful transcription.
@@ -242,8 +252,12 @@ def run_gui(args) -> int:
 
 
 def _hide_console_window() -> None:
-    """Console subsystem is required for headless CLI output; hide it for GUI."""
-    if os.name != "nt":
+    """Console subsystem is required for headless CLI output; hide it for GUI.
+
+    Only a frozen EXE owns its console.  Running ``python -m voxscribe`` from
+    a terminal must NOT hide the user's own console window.
+    """
+    if os.name != "nt" or not is_frozen():
         return
     try:
         import ctypes
@@ -272,8 +286,12 @@ def main(argv: list[str] | None = None) -> int:
             except (AttributeError, ValueError, OSError):
                 pass
 
-    from .core.logging_conf import setup_logging
-    setup_logging(args.log_level, console=args.cli)
+    from .core.logging_conf import install_excepthook, setup_logging
+    install_excepthook()
+    level = args.log_level.upper()
+    if level not in ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"):
+        level = "INFO"
+    setup_logging(level, console=args.cli)
 
     try:
         return run_cli(args) if args.cli else run_gui(args)

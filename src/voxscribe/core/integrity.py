@@ -83,6 +83,10 @@ def verify_quick(manifest: dict | None = None) -> list[IntegrityIssue]:
     issues: list[IntegrityIssue] = []
     entries = load_manifest() if manifest is None else manifest
     for rel, meta in entries.items():
+        if (not isinstance(rel, str) or rel.startswith("/")
+                or ".." in Path(rel).parts):
+            issues.append(IntegrityIssue(str(rel), "清单条目路径非法"))
+            continue
         p = find_model_file(rel)
         if p is None:
             issues.append(IntegrityIssue(rel, "文件缺失"))
@@ -113,7 +117,14 @@ def verify_full() -> list[IntegrityIssue]:
         if rel in quick_bad or not meta.get("sha256"):
             continue
         p = find_model_file(rel)
-        if p and sha256(p) != meta["sha256"]:
+        if not p:
+            continue
+        try:
+            actual = sha256(p)
+        except OSError as exc:
+            issues.append(IntegrityIssue(rel, f"无法读取文件哈希：{exc}"))
+            continue
+        if actual != meta["sha256"]:
             issues.append(IntegrityIssue(rel, "SHA-256 校验失败"))
     return issues
 
@@ -134,7 +145,7 @@ def build_manifest(models_root: Path, *, skip_patterns=DEFAULT_SKIP_PATTERNS) ->
     """
     files: dict[str, dict] = {}
     for p in sorted(models_root.rglob("*")):
-        if not p.is_file() or p.name == MANIFEST_NAME:
+        if not p.is_file() or p.is_symlink() or p.name == MANIFEST_NAME:
             continue
         rel = p.relative_to(models_root).as_posix()
         if any(fnmatch.fnmatch(rel, pat) or fnmatch.fnmatch(p.name, pat)
@@ -145,8 +156,22 @@ def build_manifest(models_root: Path, *, skip_patterns=DEFAULT_SKIP_PATTERNS) ->
         "generator": "VoxScribe scripts/download_models.py",
         "files": files,
     }
-    (models_root / MANIFEST_NAME).write_text(
-        json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    import tempfile
+    target = models_root / MANIFEST_NAME
+    fd, tmp = tempfile.mkstemp(prefix="manifest-", suffix=".tmp",
+                               dir=str(models_root))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(json.dumps(data, ensure_ascii=False, indent=2))
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, target)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
     return data
 
 
@@ -154,4 +179,6 @@ def summary() -> str:
     issues = verify_quick()
     if not issues:
         return "模型完整性检查通过"
-    return "；".join(f"{i.path}: {i.problem}" for i in issues[:5])
+    head = "；".join(f"{i.path}: {i.problem}" for i in issues[:5])
+    extra = f"（另有 {len(issues) - 5} 项）" if len(issues) > 5 else ""
+    return head + extra

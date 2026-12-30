@@ -17,9 +17,19 @@ _FMT = "%(asctime)s [%(levelname)-7s] %(name)s: %(message)s"
 def setup_logging(level: str = "INFO", console: bool = True) -> Path:
     global _CONFIGURED
     path = log_file()
-    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        # A read-only / policy-managed %LOCALAPPDATA% must not prevent startup.
+        import tempfile
+        path = Path(tempfile.gettempdir()) / "voxscribe.log"
+        logging.getLogger("voxscribe").warning(
+            "Log dir unavailable (%s); using %s", exc, path)
     root = logging.getLogger()
-    resolved = getattr(logging, level.upper(), logging.INFO)
+    level_name = str(level).upper()
+    if level_name not in ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"):
+        level_name = "INFO"
+    resolved = getattr(logging, level_name, logging.INFO)
     if _CONFIGURED:
         root.setLevel(resolved)
         # Keep already-installed console handlers in sync: otherwise raising
@@ -54,7 +64,7 @@ def setup_logging(level: str = "INFO", console: bool = True) -> Path:
     if console:
         stream = logging.StreamHandler(sys.stderr)
         stream.setFormatter(formatter)
-        stream.setLevel(logging.WARNING)
+        stream.setLevel(resolved)
         root.addHandler(stream)
 
     for noisy in ("vosk", "sherpa_onnx", "onnxruntime", "urllib3", "comtypes"):

@@ -23,6 +23,8 @@ from .paths import settings_file
 # Defined here (rather than imported) to avoid a config -> engines import cycle.
 VALID_ENGINES = ("auto", "qwen3", "sensevoice", "paraformer")
 VALID_LANGUAGES = ("auto", "zh", "en", "ja", "ko", "yue")
+_STRING_FIELDS = ("engine", "language", "theme", "export_encoding",
+                  "input_device", "last_export_dir", "model_dir", "log_level")
 
 
 def _as_int(value, default: int) -> int:
@@ -44,8 +46,24 @@ def _as_float(value, default: float) -> float:
     try:
         f = float(value)
         return f if math.isfinite(f) else default
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
+
+
+def _as_bool(value, default: bool) -> bool:
+    """Parse hand-edited JSON flags without the bool("false") == True trap."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        v = value.strip().lower()
+        if v in ("1", "true", "yes", "on"):
+            return True
+        if v in ("0", "false", "no", "off", ""):
+            return False
+        return default
+    if isinstance(value, (int, float)):
+        return bool(value)
+    return default
 
 
 @dataclass
@@ -98,7 +116,22 @@ class Settings:
         self.vad_threshold = max(0.05, min(0.95, _as_float(self.vad_threshold, 0.5)))
         self.max_segment_seconds = max(5.0, min(120.0, _as_float(self.max_segment_seconds, 25.0)))
         self.min_segment_seconds = max(0.05, min(5.0, _as_float(self.min_segment_seconds, 0.30)))
+        # If min >= max, every VAD piece is "short" and the segmenter degenerates.
+        self.min_segment_seconds = min(self.min_segment_seconds,
+                                       self.max_segment_seconds / 2.0)
         self.silence_guard_db = max(-100.0, min(0.0, _as_float(self.silence_guard_db, -60.0)))
+        for flag in ("use_itn", "vad_enabled", "include_timestamps", "auto_copy",
+                     "auto_shortcut", "shortcut_check_each_start",
+                     "shortcut_created", "first_run_done"):
+            default = getattr(Settings(), flag)
+            setattr(self, flag, _as_bool(getattr(self, flag), default))
+        for name in _STRING_FIELDS:
+            value = getattr(self, name)
+            if not isinstance(value, str):
+                value = getattr(Settings(), name)
+            # A hand-edited file can hold a multi-megabyte value; cap it so it
+            # cannot bloat the UI, the log, or every subsequent atomic save.
+            setattr(self, name, value[:4096])
         if self.export_encoding not in ("utf-8-sig", "utf-8", "gb18030"):
             self.export_encoding = "utf-8-sig"
         if self.engine not in VALID_ENGINES:
@@ -107,6 +140,9 @@ class Settings:
             self.language = "auto"
         if self.theme not in ("dark", "light"):
             self.theme = "dark"
+        if self.log_level.upper() not in (
+                "DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"):
+            self.log_level = "INFO"
         recent = self.recent_files if isinstance(self.recent_files, list) else []
         seen: set[str] = set()
         cleaned: list[str] = []
@@ -128,7 +164,9 @@ class Settings:
 
 def _recent_key(path: str) -> str:
     """Windows paths are case-insensitive; share one key for all de-duplication."""
-    return path.replace("\\", "/").lower()
+    # normpath collapses "." / ".." so two spellings of the same file cannot
+    # occupy two slots; normcase handles Windows case-insensitivity.
+    return os.path.normcase(os.path.normpath(path.strip())).lower()
 
 
 _LOCK = threading.Lock()
@@ -162,6 +200,11 @@ class SettingsStore:
                 merged = Settings(**{k: v for k, v in raw.items() if k in allowed})
                 merged.clamp()
                 self._settings = merged
+            except OSError as exc:
+                # A transient lock / permission problem is NOT corruption.
+                # Quarantining here would silently erase every preference.
+                self._load_error = f"{type(exc).__name__}: {exc}"
+                self._settings = Settings()
             except Exception as exc:
                 self._load_error = f"{type(exc).__name__}: {exc}"
                 try:
@@ -173,6 +216,8 @@ class SettingsStore:
             return self._settings
 
     def save(self, settings: Settings | None = None) -> None:
+        if self.path.is_dir():
+            raise ConfigError("设置路径是目录，无法保存", detail=str(self.path))
         s = copy.deepcopy(settings or self._settings)
         s.clamp()
         with _LOCK:
@@ -223,11 +268,14 @@ class SettingsStore:
 
 
 _STORE: SettingsStore | None = None
+_STORE_LOCK = threading.Lock()
 
 
 def get_store() -> SettingsStore:
     global _STORE
-    if _STORE is None:
-        _STORE = SettingsStore()
-        _STORE.load()
-    return _STORE
+    with _STORE_LOCK:
+        if _STORE is None:
+            store = SettingsStore()
+            store.load()
+            _STORE = store
+        return _STORE

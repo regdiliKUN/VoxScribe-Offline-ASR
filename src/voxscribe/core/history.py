@@ -53,12 +53,17 @@ class HistoryDB:
         self._init()
 
     def _connect(self) -> sqlite3.Connection:
+        if self.path.is_dir():
+            raise HistoryError("历史数据库路径是目录", detail=str(self.path))
         conn = None
         try:
             conn = sqlite3.connect(str(self.path), timeout=10)
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA synchronous=NORMAL")
+            # GUI + CLI can briefly contend for the write lock; without an
+            # explicit busy timeout SQLite fails immediately instead of waiting.
+            conn.execute("PRAGMA busy_timeout=5000")
             return conn
         except Exception:
             # A half-open connection keeps a Windows file handle and would
@@ -77,6 +82,9 @@ class HistoryDB:
         try:
             yield conn
             conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
         finally:
             conn.close()
 
@@ -102,6 +110,8 @@ class HistoryDB:
                     raise HistoryError(detail=str(exc2), cause=exc2) from exc2
 
     def add(self, result: TranscriptResult) -> int:
+        if not isinstance(result, TranscriptResult):
+            raise HistoryError("历史记录类型无效", detail=type(result).__name__)
         with self._lock, self._session() as conn:
             cur = conn.execute(
                 "INSERT INTO transcripts(created_at, source, engine, duration, audio_path,"
@@ -124,7 +134,14 @@ class HistoryDB:
                 parsed = []
             # Valid JSON of the wrong type (e.g. `123` or `null`) used to be
             # stored verbatim and blow up later in export/UI iteration.
-            d[key] = parsed if isinstance(parsed, list) else []
+            # Only `segments` is a list of dicts; `warnings` is a list of
+            # strings and must NOT be filtered by the same predicate.
+            if not isinstance(parsed, list):
+                d[key] = []
+            elif key == "segments":
+                d[key] = [item for item in parsed if isinstance(item, dict)]
+            else:
+                d[key] = [item for item in parsed if isinstance(item, str)]
         return d
 
     def list(self, limit: int = 50, offset: int = 0) -> list[dict]:
@@ -136,6 +153,10 @@ class HistoryDB:
         return [self._row_to_dict(r) for r in rows]
 
     def get(self, rec_id: int) -> dict | None:
+        try:
+            rec_id = int(rec_id)
+        except (TypeError, ValueError, OverflowError):
+            return None
         with self._lock, self._session() as conn:
             row = conn.execute("SELECT * FROM transcripts WHERE id=?", (rec_id,)).fetchone()
         return self._row_to_dict(row) if row else None
@@ -150,7 +171,7 @@ class HistoryDB:
     def search(self, keyword: str, limit: int = 50) -> list[dict]:
         # A cleared search box or a bad caller passes None: treat it as "no
         # keyword" rather than searching for the literal text "None".
-        if keyword is None or not isinstance(keyword, str):
+        if keyword is None or not isinstance(keyword, str) or not keyword.strip():
             return []
         pattern = self._like_pattern(keyword)
         with self._lock, self._session() as conn:
@@ -161,6 +182,10 @@ class HistoryDB:
         return [self._row_to_dict(r) for r in rows]
 
     def delete(self, rec_id: int) -> bool:
+        try:
+            rec_id = int(rec_id)
+        except (TypeError, ValueError, OverflowError):
+            return False
         with self._lock, self._session() as conn:
             cur = conn.execute("DELETE FROM transcripts WHERE id=?", (rec_id,))
             return cur.rowcount > 0

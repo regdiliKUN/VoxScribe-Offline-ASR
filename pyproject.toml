@@ -1,0 +1,73 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "voxscribe"
+version = "1.0.4"
+description = "Offline Windows speech-to-text desktop application"
+requires-python = ">=3.11,<3.15"
+license = "MIT"
+license-files = ["LICENSE"]
+readme = "README.md"
+dependencies = [
+    "PySide6>=6.8",
+    "sherpa-onnx>=2.0.1",
+    "soundfile>=0.12",
+    "sounddevice>=0.4.6",
+    "numpy>=1.26,<2.7",
+    "pylnk3>=0.4.2",
+    "requests>=2.31",
+    "pywin32>=306; sys_platform == 'win32'",
+]
+
+[project.scripts]
+voxscribe = "voxscribe.main:main"
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0,<10",
+    "pytest-cov>=5.0,<8",
+    "coverage>=7.0,<8",
+    "pyinstaller>=6.0,<7",
+    "pillow>=10.0,<12",
+    "imageio-ffmpeg>=0.5,<0.7",
+    "ruff>=0.6,<1",
+    "PyYAML>=6.0,<7",
+]
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+# Model / EXE / hardware-dependent cases skip themselves via pytest.skip /
+# skipif when their fixtures are absent, so CI can safely run the WHOLE suite.
+# No custom markers are registered: an unused marker list would suggest a
+# selection capability that does not exist.
+
+[tool.coverage.run]
+source = ["voxscribe"]
+branch = true
+omit = ["*/tests/*", "*/ui/*"]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
+exclude_lines = [
+    "pragma: no cover",
+    "if TYPE_CHECKING:",
+    "raise NotImplementedError",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B"]
+ignore = ["E501"]

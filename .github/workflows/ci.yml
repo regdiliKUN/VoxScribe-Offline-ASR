@@ -1,0 +1,66 @@
+name: quality-gate
+
+permissions:
+  contents: read
+
+env:
+  QT_QPA_PLATFORM: offscreen
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: quality-gate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  deliverables:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: Install gate dependencies
+        run: python -m pip install -r requirements-gate.txt
+      - name: Deliverable consistency gate (blocking, fail fast)
+        run: python scripts/check_project_meta.py --summary
+      - name: Interpreter dependency preflight (diagnose env before gates)
+        run: python scripts/verify_deliverables.py --doctor --scope fast --json
+      - name: Verifier machine-readable result + evidence coverage
+        run: python scripts/verify_deliverables.py --fast --json
+      - name: Byte-compile sources, scripts and tests
+        run: python -m compileall -q src scripts tests
+      - name: Ruff fatal-rule gate (blocking)
+        run: python -m ruff check src scripts --select E9,F63,F7,F82 --output-format concise
+      - name: Ruff full report (non-blocking, style backlog)
+        run: python -m ruff check src scripts --output-format concise || echo "::warning::style backlog"
+
+  unit-tests:
+    needs: deliverables
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-dev.txt
+          python -m pip install -e .
+      - name: Generated round contracts (fast)
+        run: python -m pytest tests/test_quality_rounds.py -q
+      - name: Full regression (model / EXE tests self-skip)
+        run: python -m pytest tests -q --ignore=tests/test_quality_rounds.py

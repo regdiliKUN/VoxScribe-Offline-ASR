@@ -1,0 +1,7 @@
+# Minimal dependencies for the fail-fast deliverables CI job.
+# AUTHORITATIVE SOURCE: [project.optional-dependencies].dev in pyproject.toml.
+# scripts/check_project_meta.py verifies these are a strict, byte-identical
+# subset of that extra, so the gate job never pulls PySide6 / sherpa-onnx just
+# to parse a few text files.
+ruff>=0.6,<1
+PyYAML>=6.0,<7

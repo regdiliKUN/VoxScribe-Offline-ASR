@@ -19,7 +19,7 @@ from .sherpa_engines import create_engine
 log = logging.getLogger("voxscribe.engine.manager")
 
 
-@dataclass
+@dataclass(frozen=True)
 class EngineAttempt:
     key: str
     ok: bool
@@ -28,7 +28,10 @@ class EngineAttempt:
 
 class EngineManager:
     def __init__(self, *, threads: int = 0, language: str = "auto", use_itn: bool = True):
-        self.threads = threads
+        try:
+            self.threads = max(0, min(16, int(threads)))
+        except (TypeError, ValueError, OverflowError):
+            self.threads = 0
         self.language = language
         self.use_itn = use_itn
         self._engines: dict[str, BaseEngine] = {}
@@ -76,6 +79,12 @@ class EngineManager:
         return [s.key for s in self.available_specs()]
 
     def missing_summary(self) -> str:
+        # When every engine is available the cached probe already did all the
+        # work; re-stating every model and re-reading the manifest three times
+        # on each UI refresh is pure waste.
+        available = set(self.available_keys())
+        if len(available) == len(SPECS):
+            return ""
         parts = []
         for s in SPECS:
             missing = s.missing_files()
@@ -93,6 +102,8 @@ class EngineManager:
             raise ModelError(
                 "未找到任何识别模型，请重新下载完整安装包",
                 detail=self.missing_summary())
+        if not isinstance(requested, str) and requested is not None:
+            requested = "auto"
         if requested in ("auto", "", None):
             return SPECS_BY_KEY[available[0]]
         if requested in SPECS_BY_KEY and requested in available:
@@ -105,11 +116,12 @@ class EngineManager:
         primary = self.resolve(requested)
         rest = [s for s in self.available_specs() if s.key != primary.key]
         specs = [primary, *rest]
-        # `healthy` used to be recorded but never consulted: a failed engine
-        # stayed first and was retried on every job.  Stable sort demotes it
-        # while preserving the configured priority among healthy engines.
-        return sorted(specs, key=lambda s: not getattr(
-            self._engines.get(s.key), "healthy", True))
+        # Snapshot health under the same lock that guards _engines / invalidate
+        # so a concurrent cache drop cannot turn this into a race.
+        with self._lock:
+            health = {s.key: getattr(self._engines.get(s.key), "healthy", True)
+                      for s in specs}
+        return sorted(specs, key=lambda s: not health[s.key])
 
     def transcribe(self, x: np.ndarray, requested: str = "auto", *,
                    sample_rate: int = 16000, allow_fallback: bool = True) -> tuple[str, str, list[EngineAttempt]]:
@@ -124,12 +136,15 @@ class EngineManager:
             try:
                 text = eng.transcribe(x, sample_rate)
                 # An engine that returns nothing on a non-silent chunk is a soft failure.
-                if not text and float(np.sqrt(np.mean(np.asarray(x) ** 2))) > 0.004:
+                arr = np.asarray(x, dtype="float32")
+                arr = arr[np.isfinite(arr)]
+                rms = float(np.sqrt(np.mean(arr ** 2))) if arr.size else 0.0
+                if not text and rms > 0.004:
                     raise EngineError("识别结果为空")
                 attempts.append(EngineAttempt(spec.key, True))
                 return text, spec.key, attempts
             except Exception as exc:
-                last_error = f"{type(exc).__name__}: {exc}"
+                last_error = f"{type(exc).__name__}: {exc}"[:500]
                 attempts.append(EngineAttempt(spec.key, False, last_error))
                 log.warning("Engine %s failed: %s", spec.key, last_error)
                 eng.unload()

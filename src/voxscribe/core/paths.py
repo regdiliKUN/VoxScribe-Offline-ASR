@@ -12,9 +12,12 @@ A one-file build embeds the same files in ``sys._MEIPASS``.
 """
 from __future__ import annotations
 
+import logging
 import os
 import sys
 from pathlib import Path
+
+log = logging.getLogger("voxscribe.paths")
 
 
 def is_frozen() -> bool:
@@ -44,10 +47,15 @@ def app_dir() -> Path:
     return exe_path().parent if is_frozen() else source_root()
 
 
-def user_data_dir() -> Path:
-    base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
-    p = Path(base) / "VoxScribe"
-    p.mkdir(parents=True, exist_ok=True)
+def user_data_dir(*, create: bool = True) -> Path:
+    override = os.environ.get("VOXSCRIBE_DATA")
+    if override:
+        p = Path(override)
+    else:
+        base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+        p = Path(base) / "VoxScribe"
+    if create:
+        p.mkdir(parents=True, exist_ok=True)
     return p
 
 
@@ -66,7 +74,7 @@ def _candidate_model_dirs() -> list[Path]:
     mp = meipass()
     if mp:
         out.append(mp / "models")
-    out.append(user_data_dir() / "models")
+    out.append(user_data_dir(create=False) / "models")
     out.append(source_root() / "models")
     # de-duplicate, preserve order
     seen: set[str] = set()
@@ -83,8 +91,12 @@ def models_dir(create: bool = False) -> Path:
     """Return the first existing models directory, or the preferred location."""
     candidates = _candidate_model_dirs()
     for p in candidates:
-        if p.is_dir() and any(p.iterdir()):
-            return p
+        try:
+            if p.is_dir() and any(p.iterdir()):
+                return p
+        except OSError as exc:
+            log.debug("Skipping unreadable model dir %s: %s", p, exc)
+            continue
     preferred = candidates[0]
     if create:
         preferred.mkdir(parents=True, exist_ok=True)
@@ -103,13 +115,27 @@ def find_model_file(relative: str) -> Path | None:
         return None
     for root in _candidate_model_dirs():
         p = root / rel
-        if p.is_file():
+        try:
+            if not p.is_file():
+                continue
+            # A symlink inside models/ must not redirect model loading to an
+            # arbitrary file elsewhere on the machine.
+            root_resolved = root.resolve()
+            if root_resolved not in p.resolve().parents:
+                log.warning("Refusing model path outside root: %s", p)
+                continue
             return p
+        except OSError as exc:
+            log.debug("Cannot inspect model candidate %s: %s", p, exc)
+            continue
     return None
 
 
 def resource_path(relative: str) -> Path:
     """Resolve a bundled resource (icon, VAD model, ffmpeg ...)."""
+    rel = Path(relative)
+    if rel.is_absolute() or ".." in rel.parts:
+        raise ValueError(f"invalid resource path: {relative}")
     mp = meipass()
     if mp and (mp / relative).exists():
         return mp / relative
@@ -145,7 +171,14 @@ def ffmpeg_path() -> str | None:
                     return str(child)
         except OSError:
             continue
-    return shutil.which("ffmpeg")
+    found = shutil.which("ffmpeg")
+    if found:
+        resolved = Path(found).resolve()
+        cwd = Path.cwd().resolve()
+        if resolved == cwd or cwd in resolved.parents:
+            log.warning("Ignoring ffmpeg in the working directory: %s", resolved)
+            return None
+    return found
 
 
 def icon_path() -> Path | None:

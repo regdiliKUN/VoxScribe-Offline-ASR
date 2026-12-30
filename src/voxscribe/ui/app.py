@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
     QFormLayout, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
     QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
-    QSplitter, QVBoxLayout, QWidget,
+    QSplitter, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from .. import __version__
@@ -55,6 +55,9 @@ class TranscribeWorker(QThread):
 
     def run(self):
         try:
+            if not self.path and self.data is None:
+                self.failed.emit("没有可转写的音频", "path/data 均为空")
+                return
             if self.path:
                 result = self.pipeline.transcribe_file(
                     self.path, progress=self._emit, cancel=self._cancel)
@@ -89,7 +92,7 @@ class MainWindow(QMainWindow):
         self.result: TranscriptResult | None = None
         self.current_audio: str = ""
 
-        self.setWindowTitle(f"VoxScribe {__version__} · 离线语音转文字")
+        self.setWindowTitle(f"VoxScribe {__version__} · 本地语音转写与合成")
         self.resize(1120, 720)
         self.setMinimumSize(900, 600)
         ico = icon_path()
@@ -117,7 +120,7 @@ class MainWindow(QMainWindow):
         titles = QVBoxLayout()
         t = QLabel("VoxScribe")
         t.setObjectName("Title")
-        st = QLabel("100% 本地离线识别 · 音频不上传云端 · 支持录音/导入/导出")
+        st = QLabel("100% 本地离线 · 语音转写 / 真人级语音合成 · 音频不上传云端")
         st.setObjectName("Subtitle")
         titles.addWidget(t)
         titles.addWidget(st)
@@ -129,7 +132,12 @@ class MainWindow(QMainWindow):
         self.engine_combo.currentIndexChanged.connect(self._on_engine_changed)
         header.addWidget(QLabel("识别引擎"))
         header.addWidget(self.engine_combo)
-        outer.addLayout(header)
+
+        transcribe_page = QWidget()
+        tv = QVBoxLayout(transcribe_page)
+        tv.setContentsMargins(0, 0, 0, 0)
+        tv.setSpacing(12)
+        tv.addLayout(header)
 
         splitter = QSplitter(Qt.Horizontal)
         splitter.addWidget(self._build_left())
@@ -137,13 +145,20 @@ class MainWindow(QMainWindow):
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
         splitter.setSizes([340, 760])
-        outer.addWidget(splitter, 1)
+        tv.addWidget(splitter, 1)
 
         self.progress = QProgressBar()
         self.progress.setRange(0, 100)
         self.progress.setValue(0)
         self.progress.setVisible(False)
-        outer.addWidget(self.progress)
+        tv.addWidget(self.progress)
+
+        from .tts_tab import TTSTab
+        self.tabs = QTabWidget()
+        self.tabs.addTab(transcribe_page, "语音转写")
+        self.tts_tab = TTSTab(self)
+        self.tabs.addTab(self.tts_tab, "语音合成")
+        outer.addWidget(self.tabs, 1)
 
         self.status = self.statusBar()
         self.status_label = QLabel("就绪")
@@ -333,7 +348,7 @@ class MainWindow(QMainWindow):
         try:
             dev = self.device_combo.currentData()
             self.recorder = audio.Recorder(
-                sample_rate=16000, device=dev or None,
+                sample_rate=self.settings.sample_rate, device=dev or None,
                 max_seconds=self.settings.max_record_seconds,
                 on_error=lambda e: log.warning("录音状态：%s", e))
             self.recorder.start()
@@ -422,7 +437,9 @@ class MainWindow(QMainWindow):
     def _on_success(self, result: TranscriptResult):
         self.result = result
         try:
-            self.history.add(result)
+            # A run where every segment failed is not a useful history entry.
+            if result.text.strip() or not result.failed_segments:
+                self.history.add(result)
         except Exception as exc:
             log.warning("History write failed: %s", exc)
         self._render_result()
@@ -503,8 +520,13 @@ class MainWindow(QMainWindow):
         path, _ = QFileDialog.getSaveFileName(self, "导出识别结果", default, filters[fmt])
         if not path:
             return
-        if not path.lower().endswith("." + fmt):
-            path += "." + fmt
+        p = Path(path)
+        if p.suffix.lower() != "." + fmt:
+            # Replace a wrong extension instead of stacking a second one
+            # (e.g. "out.txt" -> "out.srt", not "out.txt.srt").
+            p = p.with_suffix("." + fmt) if p.suffix else p.with_name(
+                p.name + "." + fmt)
+        path = str(p)
         try:
             out = export.export_result(
                 self.result, path, fmt=fmt, encoding=s.export_encoding,
@@ -525,8 +547,12 @@ class MainWindow(QMainWindow):
             self._reveal(out)
 
     def _reveal(self, path: Path):
+        folder = Path(path).parent
+        if not folder.is_dir():
+            log.warning("Cannot reveal missing folder: %s", folder)
+            return
         try:
-            os.startfile(str(Path(path).parent))  # noqa: S606 - Windows shell reveal
+            os.startfile(str(folder))  # noqa: S606 - Windows shell reveal
         except Exception as exc:
             log.warning("Cannot open folder: %s", exc)
 
@@ -551,8 +577,9 @@ class MainWindow(QMainWindow):
         QMessageBox.about(
             self, "关于 VoxScribe",
             f"<h3>VoxScribe {__version__}</h3>"
-            "<p>100% 本地离线语音转文字，音频与文本都不会上传。</p>"
-            "<p>引擎：Qwen3-ASR 0.6B / SenseVoice-Small / Paraformer-small（sherpa-onnx）</p>"
+            "<p>100% 本地离线语音工具：转写与合成都在本机完成，音频与文本不会上传。</p>"
+            "<p>转写引擎：Qwen3-ASR 0.6B / SenseVoice-Small / Paraformer-small（sherpa-onnx）</p>"
+            "<p>合成引擎：Qwen3-TTS 1.7B（预设音色 / 描述造声 / 3 秒克隆，需本地 CUDA 运行时）</p>"
             "<p>支持录音、导入音视频、复制、TXT/SRT/JSON/Markdown 导出、桌面快捷方式。</p>"
             f"<p>日志：{log_file()}</p>")
 
@@ -588,7 +615,17 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event):
         if self.worker and self.worker.isRunning():
             self.worker.cancel()
-            self.worker.wait(3000)
+            # ONNX decoding of one segment can exceed 3 s; destroying a still
+            # running QThread crashes the process on exit.  Wait long enough
+            # for the cooperative cancellation to reach a segment boundary.
+            self.worker.wait(15000)
+            if self.worker.isRunning():
+                self.worker.quit()
+                self.worker.wait(3000)
+        tts_worker = getattr(self, "tts_tab", None)
+        if tts_worker and tts_worker.worker and tts_worker.worker.isRunning():
+            tts_worker.worker.cancel()
+            tts_worker.worker.wait(5000)
         if self.recorder and self.recorder.recording:
             self.recorder.cancel()
         self.ui_timer.stop()

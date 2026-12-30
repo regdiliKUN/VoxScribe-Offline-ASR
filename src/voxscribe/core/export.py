@@ -22,7 +22,11 @@ log = logging.getLogger("voxscribe.export")
 
 SUPPORTED_FORMATS = ("txt", "srt", "json", "md")
 ENCODINGS = ("utf-8-sig", "utf-8", "gb18030")
-_INVALID_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+_INVALID_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f\x7f]')
+# BiDi overrides / zero-width controls can make a filename *display* as a
+# harmless .txt while actually being an executable extension.
+_BIDI_CONTROLS = re.compile(
+    "[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\u00ad]")
 _RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)),
              *(f"LPT{i}" for i in range(1, 10))}
 # 10 million seconds is already beyond any plausible transcript; clamping
@@ -42,10 +46,11 @@ def _finite_seconds(value) -> float:
 
 
 def sanitize_filename(name: str, *, max_length: int = 120) -> str:
-    name = _INVALID_CHARS.sub("_", str(name or "")).strip(" .")
+    name = _INVALID_CHARS.sub(
+        "_", _BIDI_CONTROLS.sub("", str(name or ""))).strip(" .")
     if not name:
         name = "transcript"
-    stem = Path(name).stem
+    stem = Path(name).stem.strip(" .")
     if stem.upper() in _RESERVED:
         name = "_" + name
     if len(name) > max_length:
@@ -62,8 +67,10 @@ def sanitize_filename(name: str, *, max_length: int = 120) -> str:
 
 
 def default_filename(result: TranscriptResult, fmt: str = "txt") -> str:
-    base = Path(result.audio_path or result.source or "transcript").stem
-    base = sanitize_filename(base)
+    raw = Path(str(result.audio_path or result.source or "transcript")).name
+    # Cap the stem: timestamp + "-转写-" + extension still have to fit well
+    # within the Windows MAX_PATH budget for long Chinese source names.
+    base = sanitize_filename(Path(raw).stem, max_length=60)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     return f"{base}-转写-{stamp}.{fmt}"
 
@@ -101,7 +108,7 @@ def render_txt(result: TranscriptResult, *, include_timestamps: bool = False,
         for seg in result.segments:
             lines.append(f"[{format_timestamp(seg.start)} --> {format_timestamp(seg.end)}] {seg.text}")
     else:
-        lines.append(result.text)
+        lines.append(str(result.text or ""))
     return "\n".join(lines).strip() + "\n"
 
 
@@ -124,16 +131,21 @@ def render_srt(result: TranscriptResult) -> str:
         start = max(_finite_seconds(start), cursor)
         end = max(_finite_seconds(end), start + 0.2)
         cursor = end
-        out.append(str(i))
+        body = str(text or "").strip()
+        if not body:
+            continue
+        out.append(str(len(out) // 4 + 1))
         out.append(f"{format_timestamp(start, srt=True)} --> {format_timestamp(end, srt=True)}")
-        out.append(text.strip())
+        out.append(body)
         out.append("")
     return "\n".join(out)
 
 
 def _md_inline(text: str) -> str:
     """Escape characters that would break an inline Markdown line."""
-    return (str(text).replace("\\", "\\\\").replace("|", "\\|")
+    return (str(text).replace("\\", "\\\\")
+            .replace("`", "\\`").replace("*", "\\*")
+            .replace("_", "\\_").replace("|", "\\|")
             .replace("<", "&lt;").replace(">", "&gt;"))
 
 
@@ -152,9 +164,9 @@ def render_md(result: TranscriptResult, *, include_timestamps: bool = False) -> 
     lines = [
         "# 语音转写结果", "",
         f"- **来源**：{_md_inline(result.source or '录音')}",
-        f"- **识别引擎**：{result.engine or '-'}",
+        f"- **识别引擎**：{_md_inline(result.engine or '-')}",
         f"- **时长**：{format_timestamp(result.duration)}",
-        f"- **生成时间**：{result.created_at}",
+        f"- **生成时间**：{_md_inline(result.created_at)}",
         "", "## 正文", "",
     ]
     if include_timestamps and result.segments:
@@ -170,7 +182,11 @@ def render_md(result: TranscriptResult, *, include_timestamps: bool = False) -> 
 
 
 def render_json(result: TranscriptResult) -> str:
-    return json.dumps(result.as_dict(), ensure_ascii=False, indent=2) + "\n"
+    try:
+        return json.dumps(result.as_dict(), ensure_ascii=False, indent=2) + "\n"
+    except (TypeError, ValueError) as exc:
+        raise ExportError("转写结果包含无法序列化的数据",
+                          detail=f"{type(exc).__name__}: {exc}", cause=exc) from exc
 
 
 def atomic_write_text(path: str | Path, content: str, encoding: str = "utf-8-sig") -> Path:
@@ -195,7 +211,7 @@ def atomic_write_text(path: str | Path, content: str, encoding: str = "utf-8-sig
             raise
     except ExportError:
         raise
-    except OSError as exc:
+    except (OSError, UnicodeError, TypeError) as exc:
         raise ExportError("导出失败，请检查目标路径是否可写或磁盘空间是否充足",
                           detail=f"{type(exc).__name__}: {exc}", cause=exc) from exc
     return p
@@ -210,12 +226,16 @@ def export_result(result: TranscriptResult, path: str | Path, *, fmt: str | None
     fmt = (fmt or suffix or "txt").lower()
     if fmt not in SUPPORTED_FORMATS:
         raise ExportError(f"不支持的导出格式：{fmt}", detail=f"supported={SUPPORTED_FORMATS}")
+    if encoding not in ENCODINGS:
+        raise ExportError("不支持的导出编码", detail=encoding)
     # A path without a usable suffix (e.g. "out" or "out.") would otherwise
     # produce a file with no extension, which Windows treats as an unknown
     # type and which cannot be reopened by double-clicking.  But never rewrite
     # a path that is already an existing directory: that is a caller error and
     # must surface as an export failure (so the CLI can preserve the text).
-    if not suffix and not p.is_dir():
+    if p.is_dir():
+        raise ExportError("导出目标是一个目录，请选择文件路径", detail=str(p))
+    if not suffix:
         p = p.with_name(p.name.rstrip(".") + "." + fmt)
     if fmt == "txt":
         content = render_txt(result, include_timestamps=include_timestamps,

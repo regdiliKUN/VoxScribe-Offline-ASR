@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
 import threading
 from abc import ABC, abstractmethod
@@ -27,7 +28,8 @@ class EngineSpec:
     relative_speed: str = ""
 
     def missing_files(self) -> list[str]:
-        return [f for f in self.files if find_model_file(f) is None]
+        files = (self.files,) if isinstance(self.files, str) else self.files
+        return [f for f in files if isinstance(f, str) and find_model_file(f) is None]
 
     def integrity_issues(self) -> list[str]:
         """Detect truncated model files using the shipped manifest."""
@@ -36,15 +38,21 @@ class EngineSpec:
         problems = []
         if not manifest:
             return problems
+        from ..core.integrity import _as_int
         for f in self.files:
             meta = manifest.get(f)
-            if not meta:
+            if not isinstance(meta, dict):
                 continue
             p = find_model_file(f)
             if p is None:
                 continue
-            expected = int(meta.get("size", 0))
-            if expected and p.stat().st_size != expected:
+            expected = _as_int(meta.get("size", 0), 0)
+            try:
+                actual = p.stat().st_size
+            except OSError as exc:
+                problems.append(f"{f} 无法读取文件大小：{exc}")
+                continue
+            if expected and actual != expected:
                 problems.append(f"{f} 大小不符（可能被截断）")
         return problems
 
@@ -101,7 +109,7 @@ class BaseEngine(ABC):
     def __init__(self, spec: EngineSpec, *, threads: int = 0,
                  language: str = "auto", use_itn: bool = True):
         self.spec = spec
-        self.threads = threads or min(4, max(1, (__import__("os").cpu_count() or 4)))
+        self.threads = threads or min(4, max(1, (os.cpu_count() or 4)))
         self.language = language
         self.use_itn = use_itn
         self._lock = threading.Lock()
@@ -114,7 +122,7 @@ class BaseEngine(ABC):
 
     @property
     def available(self) -> bool:
-        return not self.spec.missing_files()
+        return not self.spec.missing_files() and not self.spec.integrity_issues()
 
     @property
     def healthy(self) -> bool:
@@ -144,6 +152,7 @@ class BaseEngine(ABC):
                     detail=f"{self.key}: {broken}")
             try:
                 self._recognizer = self._create_recognizer()
+                self._healthy = True
                 log.info("Engine %s loaded (threads=%s)", self.key, self.threads)
             except ModelError:
                 raise
@@ -163,6 +172,8 @@ class BaseEngine(ABC):
             return ""
         self.load()
         arr = np.ascontiguousarray(x, dtype="float32")
+        if not np.isfinite(arr).all():
+            arr = np.nan_to_num(arr, nan=0.0, posinf=1.0, neginf=-1.0)
         try:
             import sherpa_onnx
             stream = self._recognizer.create_stream()
@@ -185,5 +196,5 @@ def clean_text(text: str) -> str:
     segment, so avoiding per-call ``import re`` / recompilation keeps the hot
     path lean and the code easier to read.
     """
-    text = _TAG_RE.sub("", text or "")
+    text = _TAG_RE.sub("", text if isinstance(text, str) else str(text or ""))
     return _INVISIBLE_RE.sub("", text).strip()

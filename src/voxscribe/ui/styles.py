@@ -66,5 +66,8 @@ QStatusBar { background: #eef2f9; color: #667085; }
 """
 
 
+_THEMES = {"light": LIGHT, "dark": DARK}
+
+
 def stylesheet(theme: str) -> str:
-    return LIGHT if theme == "light" else DARK
+    return _THEMES.get(theme if isinstance(theme, str) else "", DARK)

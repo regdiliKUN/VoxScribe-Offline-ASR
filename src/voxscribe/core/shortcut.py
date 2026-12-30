@@ -16,7 +16,6 @@ import base64
 import logging
 import os
 import subprocess
-import winreg
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -47,6 +46,7 @@ class ShortcutResult:
 def get_desktop_dir() -> Path:
     """Resolve the real desktop, including OneDrive-redirected desktops."""
     try:
+        import winreg
         with winreg.OpenKey(
             winreg.HKEY_CURRENT_USER,
             r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders",
@@ -56,7 +56,7 @@ def get_desktop_dir() -> Path:
         p = Path(expanded)
         if p.is_dir():
             return p
-    except (OSError, WindowsError):  # pragma: no cover - machine dependent
+    except (OSError, ImportError):  # pragma: no cover - machine dependent
         pass
 
     home = os.environ.get("USERPROFILE") or os.path.expanduser("~")
@@ -117,9 +117,12 @@ def _create_with_powershell(lnk: Path, exe: Path) -> str:
         icon=q(str(exe) + ",0"), desc=q(SHORTCUT_DESCRIPTION),
     )
     encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    creation = 0
+    if os.name == "nt":
+        creation = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     proc = subprocess.run(
         ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
-        capture_output=True, timeout=30,
+        capture_output=True, timeout=30, creationflags=creation,
     )
     if proc.returncode != 0:
         raise ShortcutError("PowerShell 创建快捷方式失败",
@@ -184,6 +187,8 @@ def verify_shortcut(lnk: Path, expected_exe: Path) -> tuple[bool, str]:
         same = False
     if not same:
         return False, f"目标不匹配: {target!r} != {str(expected_exe)!r}"
+    if not Path(expected_exe).is_file():
+        return False, "目标 EXE 不存在"
     if not Path(expected_exe).parent.is_dir():
         return False, "EXE 所在目录不存在"
     if work and Path(work).resolve() != Path(expected_exe).parent.resolve():
@@ -201,6 +206,9 @@ def create_shortcut(exe: Path | str | None = None, *, desktop: Path | str | None
         raise ShortcutError("找不到 EXE 文件", detail=str(exe))
     desk = Path(desktop) if desktop else get_desktop_dir()
     desk.mkdir(parents=True, exist_ok=True)
+    name = str(name)
+    if Path(name).name != name or not name.lower().endswith(".lnk"):
+        raise ShortcutError("快捷方式名称无效", detail=name)
     lnk = desk / name
 
     if lnk.is_file() and not force:

@@ -18,8 +18,19 @@ from voxscribe.ui.styles import stylesheet
 
 @pytest.fixture(scope="module")
 def qapp():
+    from PySide6.QtCore import QEvent
     app = QApplication.instance() or QApplication([])
     yield app
+    # Qt C++ objects must be destroyed BEFORE the interpreter tears down the
+    # QApplication wrapper; otherwise PySide6 intermittently crashes with
+    # 0xC0000005 / 0xC0000409 AFTER pytest already printed "10 passed",
+    # which makes CI report a failure despite a fully green run.
+    for widget in list(app.topLevelWidgets()):
+        widget.close()
+        widget.deleteLater()
+    app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    app.processEvents()
+    app.quit()
 
 
 @pytest.fixture

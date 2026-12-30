@@ -1,0 +1,18 @@
+# Development / test / build dependencies.
+# AUTHORITATIVE SOURCE: [project.optional-dependencies].dev in pyproject.toml.
+# This file is the convenience entry point used by README / CI; the version
+# specifiers must be byte-identical, verified by scripts/check_project_meta.py.
+# Equivalent one-liner: python -m pip install -e ".[dev]"
+-r requirements.txt
+
+pytest>=8.0,<10
+pytest-cov>=5.0,<8
+coverage>=7.0,<8
+pyinstaller>=6.0,<7
+pillow>=10.0,<12
+imageio-ffmpeg>=0.5,<0.7
+ruff>=0.6,<1
+PyYAML>=6.0,<7
+
+# Windows-only runtime helpers (already conditional in requirements.txt)
+# pywin32 and pylnk3 are installed through -r requirements.txt above.
